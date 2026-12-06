@@ -184,6 +184,113 @@ defmodule AgentLink.Relay.AgentTest do
     assert Jason.decode!(line) == message
   end
 
+  for method <- ["session/new", "session/load"] do
+    for {description, mcp_params} <- [
+          {"missing", %{}},
+          {"null", %{"mcpServers" => nil}},
+          {"empty", %{"mcpServers" => []}}
+        ] do
+      test "#{method} fills #{description} mcpServers from the link file" do
+        servers = [
+          %{"name" => "memory", "command" => "memory", "args" => ["serve"], "env" => []},
+          %{"type" => "http", "name" => "remote", "url" => "https://mcp.example.test"}
+        ]
+
+        _agent = start_relay_with_mcp!(servers)
+
+        params =
+          Map.merge(
+            %{"sessionId" => "session-1", "cwd" => "/some/explicit/workspace"},
+            unquote(Macro.escape(mcp_params))
+          )
+
+        message = %{
+          "jsonrpc" => "2.0",
+          "id" => 7,
+          "method" => unquote(method),
+          "params" => params
+        }
+
+        expected = put_in(message, ["params", "mcpServers"], servers)
+
+        send(AgentLink.Relay.Agent, {:from_plane, message})
+
+        assert_receive {:agent_write, line}
+        assert Jason.decode!(line) == expected
+      end
+    end
+
+    test "#{method} merges configured mcp_servers after client entries and skips duplicate names" do
+      client_github = %{"name" => "github", "command" => "client-gh", "args" => [], "env" => []}
+      client_local = %{"name" => "local", "command" => "local-mcp", "args" => [], "env" => []}
+      relay_github = %{"name" => "github", "command" => "relay-gh", "args" => [], "env" => []}
+
+      relay_memory = %{
+        "name" => "memory",
+        "command" => "memory",
+        "args" => ["serve"],
+        "env" => []
+      }
+
+      _agent = start_relay_with_mcp!([relay_github, relay_memory])
+
+      message = %{
+        "jsonrpc" => "2.0",
+        "id" => 7,
+        "method" => unquote(method),
+        "params" => %{
+          "cwd" => "/some/explicit/workspace",
+          "mcpServers" => [client_github, client_local]
+        }
+      }
+
+      expected =
+        put_in(message, ["params", "mcpServers"], [client_github, client_local, relay_memory])
+
+      send(AgentLink.Relay.Agent, {:from_plane, message})
+
+      assert_receive {:agent_write, line}
+      assert Jason.decode!(line) == expected
+    end
+  end
+
+  test "session/new with no params gets both default cwd and configured mcp_servers" do
+    servers = [%{"name" => "memory", "command" => "memory", "args" => ["serve"], "env" => []}]
+    _agent = start_relay_with_mcp!(servers)
+
+    message = %{"jsonrpc" => "2.0", "id" => 7, "method" => "session/new"}
+
+    assert :ok = AgentLink.Relay.Agent.send_message(message)
+
+    assert_receive {:agent_write, line}
+
+    assert Jason.decode!(line) ==
+             Map.put(message, "params", %{
+               "cwd" => AgentLink.Paths.workdir(),
+               "mcpServers" => servers
+             })
+  end
+
+  test "configured mcp_servers leave other methods and malformed params unchanged" do
+    servers = [%{"name" => "memory", "command" => "memory", "args" => ["serve"], "env" => []}]
+    _agent = start_relay_with_mcp!(servers)
+
+    for message <- [
+          %{"method" => "session/prompt", "params" => %{"sessionId" => "s1"}},
+          %{
+            "jsonrpc" => "2.0",
+            "id" => 8,
+            "method" => "session/new",
+            "params" => %{"cwd" => "/work", "mcpServers" => "invalid"}
+          },
+          %{"jsonrpc" => "2.0", "id" => 9, "method" => "session/new", "params" => nil}
+        ] do
+      send(AgentLink.Relay.Agent, {:from_plane, message})
+      assert_receive {:agent_write, line}
+      assert Jason.decode!(line) == message
+    end
+  end
+
   test "a closed agent stops the agent relay" do
     agent = start_relay!()
     relay = Process.whereis(AgentLink.Relay.Agent)
@@ -373,6 +480,38 @@ defmodule AgentLink.Relay.AgentTest do
     assert_receive {:agent_opened, agent, launch, cwd}
     assert cwd == "/tmp/agentlink-test-workdir"
     assert launch == %AgentLink.Agent.Launch{command: "agentlink-fake", args: ["acp"]}
+    agent
+  end
+
+  defp start_relay_with_mcp!(servers) do
+    File.write!(
+      Application.fetch_env!(:agent_link, :link_path),
+      Jason.encode!(%{
+        "name" => "opencode",
+        "label" => "this machine",
+        "program" => "opencode",
+        "plane_url" => "ws://127.0.0.1:1/agent",
+        "command" => "agentlink-fake",
+        "args" => ["acp"],
+        "mcp_servers" => servers
+      })
+    )
+
+    start_supervised!(%{
+      id: AgentLink.Relay.Agent,
+      start: {AgentLink.Relay.Agent, :start_link, [[]]},
+      restart: :temporary
+    })
+
+    assert_receive {:agent_opened, agent, launch, cwd}
+    assert cwd == "/tmp/agentlink-test-workdir"
+
+    assert launch == %AgentLink.Agent.Launch{
+             command: "agentlink-fake",
+             args: ["acp"],
+             mcp_servers: servers
+           }
+
     agent
   end
 

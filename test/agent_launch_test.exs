@@ -182,6 +182,52 @@ defmodule AgentLink.Agent.LaunchTest do
     assert {:ok, _link, %Launch{command: ^missing, args: ["--flag"]}} = Launch.load(path)
   end
 
+  test "mcp_servers defaults to empty and keeps a list of objects" do
+    path = write!(Jason.encode!(%{"command" => "opencode", "args" => ["acp"]}))
+    assert {:ok, _link, %Launch{mcp_servers: []}} = Launch.load(path)
+
+    servers = [
+      %{"name" => "memory", "command" => "memory", "args" => ["serve"], "env" => []},
+      %{"type" => "http", "name" => "remote", "url" => "https://mcp.example.test"}
+    ]
+
+    path =
+      write!(
+        Jason.encode!(%{
+          "command" => "opencode",
+          "args" => ["acp"],
+          "mcp_servers" => servers
+        })
+      )
+
+    assert {:ok, _link, %Launch{mcp_servers: ^servers}} = Launch.load(path)
+  end
+
+  test "mcp_servers that is not a list of objects is rejected without leaking values" do
+    for bad <- [
+          nil,
+          "memory",
+          1,
+          true,
+          %{"name" => "memory"},
+          ["memory"],
+          [1],
+          [%{"a" => 1}, "x"]
+        ] do
+      path =
+        write!(
+          Jason.encode!(%{
+            "command" => "opencode",
+            "args" => ["acp"],
+            "mcp_servers" => bad
+          })
+        )
+
+      assert {:error, message} = Launch.load(path)
+      assert message == "#{path} mcp_servers must be a list of objects.\n"
+    end
+  end
+
   test "launch fields stay outside link equality" do
     shared = %{
       "name" => "Lab",
@@ -191,7 +237,15 @@ defmodule AgentLink.Agent.LaunchTest do
     }
 
     path_a =
-      write!(Jason.encode!(Map.merge(shared, %{"command" => "opencode", "args" => ["acp"]})))
+      write!(
+        Jason.encode!(
+          Map.merge(shared, %{
+            "command" => "opencode",
+            "args" => ["acp"],
+            "mcp_servers" => [%{"name" => "memory", "command" => "memory", "args" => ["serve"]}]
+          })
+        )
+      )
 
     path_b =
       write!(Jason.encode!(Map.merge(shared, %{"command" => "/usr/bin/kimi", "args" => []})))
@@ -204,6 +258,7 @@ defmodule AgentLink.Agent.LaunchTest do
     refute launch_a == launch_b
     refute Map.has_key?(link_a, :command)
     refute Map.has_key?(link_a, :args)
+    refute Map.has_key?(link_a, :mcp_servers)
 
     assert {:ok, meta} = Link.read(path_meta)
     assert {:ok, from_a} = Link.read(path_a)

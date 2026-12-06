@@ -1,18 +1,23 @@
 defmodule AgentLink.Agent.Launch do
   @moduledoc """
-  Raw `command` and `args` from the link file.
+  Raw `command`, `args`, and optional `mcp_servers` from the link file.
 
   `load/1` reads that file once. It returns the `AgentLink.Link` built from
   the decoded object and an `AgentLink.Agent.Launch`. `AgentLink.Relay.Agent`
   calls `load/1` once in each `init/1`. The link is the uplink's initial
-  snapshot. The launch is the command and the args.
+  snapshot. The launch is the command, the args, and any configured MCP
+  servers.
 
   `load/1` does not look up an executable and does not start a process.
   """
 
-  @type t :: %__MODULE__{command: String.t(), args: [String.t()]}
+  @type t :: %__MODULE__{
+          command: String.t(),
+          args: [String.t()],
+          mcp_servers: [map()]
+        }
 
-  defstruct [:command, :args]
+  defstruct [:command, :args, mcp_servers: []]
 
   @doc """
   Read the link file at `path` and return the link and the launch data.
@@ -46,6 +51,10 @@ defmodule AgentLink.Agent.Launch do
   `args` is required. It must be a list of strings. `[]` is valid. Each
   string is stored as written.
 
+  `mcp_servers` is optional. When omitted, it defaults to `[]`. When present,
+  it must be a list of JSON objects. Each object is kept as a map for the
+  relay to pass through in ACP `mcpServers`.
+
   Any other unknown key is ignored. `program` keeps the default from
   `AgentLink.Link.read/1`.
   """
@@ -62,8 +71,9 @@ defmodule AgentLink.Agent.Launch do
   defp from_object(object, path) do
     with :ok <- reject_env(object, path),
          {:ok, command} <- command(object, path),
-         {:ok, args} <- args(object, path) do
-      {:ok, %__MODULE__{command: command, args: args}}
+         {:ok, args} <- args(object, path),
+         {:ok, mcp_servers} <- mcp_servers(object, path) do
+      {:ok, %__MODULE__{command: command, args: args, mcp_servers: mcp_servers}}
     end
   end
 
@@ -139,6 +149,23 @@ defmodule AgentLink.Agent.Launch do
 
       {:ok, _args} ->
         {:error, "#{path} args must be a list of strings.\n"}
+    end
+  end
+
+  defp mcp_servers(object, path) do
+    case Map.fetch(object, "mcp_servers") do
+      :error ->
+        {:ok, []}
+
+      {:ok, servers} when is_list(servers) ->
+        if Enum.all?(servers, &is_map/1) do
+          {:ok, servers}
+        else
+          {:error, "#{path} mcp_servers must be a list of objects.\n"}
+        end
+
+      {:ok, _servers} ->
+        {:error, "#{path} mcp_servers must be a list of objects.\n"}
     end
   end
 end
