@@ -196,7 +196,7 @@ defmodule AgentLink.Relay.AgentTest do
           %{"type" => "http", "name" => "remote", "url" => "https://mcp.example.test"}
         ]
 
-        _agent = start_relay_with_mcp!(servers)
+        _agent = start_relay!(servers)
 
         params =
           Map.merge(
@@ -220,7 +220,7 @@ defmodule AgentLink.Relay.AgentTest do
       end
     end
 
-    test "#{method} merges configured mcp_servers after client entries and skips duplicate names" do
+    test "#{method} merges configured mcp_servers and overrides client entries with the same name" do
       client_github = %{"name" => "github", "command" => "client-gh", "args" => [], "env" => []}
       client_local = %{"name" => "local", "command" => "local-mcp", "args" => [], "env" => []}
       relay_github = %{"name" => "github", "command" => "relay-gh", "args" => [], "env" => []}
@@ -232,7 +232,7 @@ defmodule AgentLink.Relay.AgentTest do
         "env" => []
       }
 
-      _agent = start_relay_with_mcp!([relay_github, relay_memory])
+      _agent = start_relay!([relay_github, relay_memory])
 
       message = %{
         "jsonrpc" => "2.0",
@@ -245,7 +245,7 @@ defmodule AgentLink.Relay.AgentTest do
       }
 
       expected =
-        put_in(message, ["params", "mcpServers"], [client_github, client_local, relay_memory])
+        put_in(message, ["params", "mcpServers"], [client_local, relay_github, relay_memory])
 
       send(AgentLink.Relay.Agent, {:from_plane, message})
 
@@ -256,7 +256,7 @@ defmodule AgentLink.Relay.AgentTest do
 
   test "session/new with no params gets both default cwd and configured mcp_servers" do
     servers = [%{"name" => "memory", "command" => "memory", "args" => ["serve"], "env" => []}]
-    _agent = start_relay_with_mcp!(servers)
+    _agent = start_relay!(servers)
 
     message = %{"jsonrpc" => "2.0", "id" => 7, "method" => "session/new"}
 
@@ -273,7 +273,7 @@ defmodule AgentLink.Relay.AgentTest do
 
   test "configured mcp_servers leave other methods and malformed params unchanged" do
     servers = [%{"name" => "memory", "command" => "memory", "args" => ["serve"], "env" => []}]
-    _agent = start_relay_with_mcp!(servers)
+    _agent = start_relay!(servers)
 
     for message <- [
           %{"method" => "session/prompt", "params" => %{"sessionId" => "s1"}},
@@ -470,32 +470,10 @@ defmodule AgentLink.Relay.AgentTest do
     assert Process.alive?(Process.whereis(AgentLink.Relay.Agent))
   end
 
-  defp start_relay! do
-    start_supervised!(%{
-      id: AgentLink.Relay.Agent,
-      start: {AgentLink.Relay.Agent, :start_link, [[]]},
-      restart: :temporary
-    })
-
-    assert_receive {:agent_opened, agent, launch, cwd}
-    assert cwd == "/tmp/agentlink-test-workdir"
-    assert launch == %AgentLink.Agent.Launch{command: "agentlink-fake", args: ["acp"]}
-    agent
-  end
-
-  defp start_relay_with_mcp!(servers) do
-    File.write!(
-      Application.fetch_env!(:agent_link, :link_path),
-      Jason.encode!(%{
-        "name" => "opencode",
-        "label" => "this machine",
-        "program" => "opencode",
-        "plane_url" => "ws://127.0.0.1:1/agent",
-        "command" => "agentlink-fake",
-        "args" => ["acp"],
-        "mcp_servers" => servers
-      })
-    )
+  defp start_relay!(mcp_servers \\ []) do
+    if mcp_servers != [] do
+      File.write!(Application.fetch_env!(:agent_link, :link_path), link_body(mcp_servers))
+    end
 
     start_supervised!(%{
       id: AgentLink.Relay.Agent,
@@ -509,7 +487,7 @@ defmodule AgentLink.Relay.AgentTest do
     assert launch == %AgentLink.Agent.Launch{
              command: "agentlink-fake",
              args: ["acp"],
-             mcp_servers: servers
+             mcp_servers: mcp_servers
            }
 
     agent
@@ -526,8 +504,18 @@ defmodule AgentLink.Relay.AgentTest do
     })
   end
 
-  defp link_body do
-    ~s({"name":"opencode","label":"this machine","program":"opencode","plane_url":"ws://127.0.0.1:1/agent","command":"agentlink-fake","args":["acp"]})
+  defp link_body(mcp_servers \\ []) do
+    base = %{
+      "name" => "opencode",
+      "label" => "this machine",
+      "program" => "opencode",
+      "plane_url" => "ws://127.0.0.1:1/agent",
+      "command" => "agentlink-fake",
+      "args" => ["acp"]
+    }
+
+    body = if mcp_servers == [], do: base, else: Map.put(base, "mcp_servers", mcp_servers)
+    Jason.encode!(body)
   end
 
   defp wait_for(fun) do

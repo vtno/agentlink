@@ -157,15 +157,12 @@ defmodule AgentLink.Agent.Launch do
       :error ->
         {:ok, []}
 
-      {:ok, servers} when is_list(servers) ->
-        if Enum.all?(servers, &is_map/1) do
+      {:ok, servers} ->
+        if is_list(servers) and Enum.all?(servers, &is_map/1) do
           {:ok, servers}
         else
           {:error, "#{path} mcp_servers must be a list of objects.\n"}
         end
-
-      {:ok, _servers} ->
-        {:error, "#{path} mcp_servers must be a list of objects.\n"}
     end
   end
 end

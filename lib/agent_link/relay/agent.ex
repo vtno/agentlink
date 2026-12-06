@@ -20,9 +20,9 @@ defmodule AgentLink.Relay.Agent do
   in params is filled with `AgentLink.Paths.workdir()` before the message is
   written to the agent. An explicit `cwd` passes through unchanged. When the
   link file configures `mcp_servers`, those entries are merged into
-  `params.mcpServers` for `session/new` and `session/load`, keeping any
-  client-supplied entries and skipping configured entries whose binary `name`
-  is already present in the request.
+  `params.mcpServers` for `session/new` and `session/load`: non-colliding
+  client entries stay, and configured entries replace any client entry with
+  the same binary `name`.
 
   `init/1` calls `AgentLink.Agent.Reaper.reap/0` before `open/5`, and `child_spec/1` sizes the shutdown from `:agent_stop_timeout`.
 
@@ -187,7 +187,14 @@ defmodule AgentLink.Relay.Agent do
   defp open_agent(agent_module, launch, cwd, link, uplink) do
     case open_launch(agent_module, launch, cwd) do
       {:ok, agent} ->
-        dial(agent_module, agent, link, uplink, cwd, launch.mcp_servers)
+        state = %__MODULE__{
+          agent: agent,
+          agent_module: agent_module,
+          uplink: uplink,
+          mcp_servers: launch.mcp_servers
+        }
+
+        dial(state, link, cwd)
 
       {:error, message} when is_binary(message) ->
         {:stop, {:shutdown, message}}
@@ -211,89 +218,90 @@ defmodule AgentLink.Relay.Agent do
     agent_module.open(self(), launch, cwd)
   end
 
-  defp dial(agent_module, agent, link, uplink, cwd, mcp_servers) do
-    case AgentLink.Uplink.start_link([{:link, link} | uplink]) do
+  defp dial(%__MODULE__{} = state, link, cwd) do
+    case AgentLink.Uplink.start_link([{:link, link} | state.uplink]) do
       {:ok, _} ->
-        Logger.info("opened #{inspect(agent_module)} cwd=#{cwd} agent=#{inspect(agent)}")
+        Logger.info(
+          "opened #{inspect(state.agent_module)} cwd=#{cwd} agent=#{inspect(state.agent)}"
+        )
 
-        {:ok,
-         %__MODULE__{
-           agent: agent,
-           agent_module: agent_module,
-           uplink: uplink,
-           mcp_servers: mcp_servers
-         }}
+        {:ok, state}
 
       {:error, reason} ->
-        agent_module.close(agent)
+        state.agent_module.close(state.agent)
         {:stop, reason}
 
       :ignore ->
-        agent_module.close(agent)
+        state.agent_module.close(state.agent)
         {:stop, :ignore}
     end
   end
 
   defp write(%{agent_module: agent_module, agent: agent, mcp_servers: mcp_servers}, message) do
-    message =
-      message
-      |> default_cwd()
-      |> merge_mcp_servers(mcp_servers)
-
+    message = prepare_session(message, mcp_servers)
     agent_module.write(agent, AgentLink.Frame.encode_line(message))
   end
 
-  defp default_cwd(%{"method" => method} = message)
-       when method in ["session/new", "session/load"] do
-    params = Map.get(message, "params", %{})
-
-    if is_map(params) and Map.get(params, "cwd") in [nil, ""] do
-      Map.put(message, "params", Map.put(params, "cwd", AgentLink.Paths.workdir()))
-    else
-      message
-    end
-  end
-
-  defp default_cwd(message), do: message
-
-  defp merge_mcp_servers(message, []), do: message
-
-  defp merge_mcp_servers(%{"method" => method} = message, mcp_servers)
+  defp prepare_session(%{"method" => method} = message, mcp_servers)
        when method in ["session/new", "session/load"] do
     params = Map.get(message, "params", %{})
 
     if is_map(params) do
-      case Map.get(params, "mcpServers") do
-        nil ->
-          Map.put(message, "params", Map.put(params, "mcpServers", mcp_servers))
+      updated =
+        params
+        |> default_cwd()
+        |> merge_mcp_servers(mcp_servers)
 
-        existing when is_list(existing) ->
-          merged = existing ++ extra_mcp_servers(existing, mcp_servers)
-          Map.put(message, "params", Map.put(params, "mcpServers", merged))
-
-        _other ->
-          message
+      if updated == params and Map.has_key?(message, "params") do
+        message
+      else
+        Map.put(message, "params", updated)
       end
     else
       message
     end
   end
 
-  defp merge_mcp_servers(message, _mcp_servers), do: message
+  defp prepare_session(message, _mcp_servers), do: message
 
-  defp extra_mcp_servers(existing, configured) do
-    existing_names =
-      existing
-      |> Enum.flat_map(fn
-        %{"name" => name} when is_binary(name) -> [name]
-        _ -> []
-      end)
-      |> MapSet.new()
+  defp default_cwd(params) do
+    if Map.get(params, "cwd") in [nil, ""] do
+      Map.put(params, "cwd", AgentLink.Paths.workdir())
+    else
+      params
+    end
+  end
 
-    Enum.reject(configured, fn
-      %{"name" => name} when is_binary(name) -> MapSet.member?(existing_names, name)
-      _ -> false
+  defp merge_mcp_servers(params, []), do: params
+
+  defp merge_mcp_servers(params, mcp_servers) do
+    case Map.get(params, "mcpServers") do
+      nil ->
+        Map.put(params, "mcpServers", mcp_servers)
+
+      existing when is_list(existing) ->
+        relay_names = server_names(mcp_servers)
+
+        kept =
+          Enum.reject(existing, fn
+            %{"name" => name} when is_binary(name) -> MapSet.member?(relay_names, name)
+            _ -> false
+          end)
+
+        Map.put(params, "mcpServers", kept ++ mcp_servers)
+
+      _other ->
+        params
+    end
+  end
+
+  defp server_names(servers) do
+    servers
+    |> Enum.flat_map(fn
+      %{"name" => name} when is_binary(name) -> [name]
+      _ -> []
     end)
+    |> MapSet.new()
   end
 
   defp dropped_prefix(line) do

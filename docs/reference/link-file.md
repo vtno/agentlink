@@ -22,7 +22,7 @@ A command is accepted when it is a bare name or an absolute path. A bare name co
 
 `args` must be a list of strings. `[]` is valid. Each string is kept as written. Any other shape fails with `<path> args must be a list of strings.`
 
-`mcp_servers` is optional. When omitted, it defaults to `[]`. When present, it must be a list of JSON objects (matching the ACP `McpServer` schema). Any other shape fails with `<path> mcp_servers must be a list of objects.` The relay merges configured `mcp_servers` into `params.mcpServers` on `session/new` and `session/load`, keeping client-supplied entries and skipping any configured entry whose binary `name` is already present in the request.
+`mcp_servers` is optional. When omitted, it defaults to `[]`. When present, it must be a list of JSON objects (matching the ACP `McpServer` schema). Any other shape fails with `<path> mcp_servers must be a list of objects.` The relay merges configured `mcp_servers` into `params.mcpServers` on `session/new` and `session/load`, keeping non-colliding client entries and replacing any client entry whose binary `name` matches a configured entry.
 
 A missing file fails with text that begins `No link file at`. A file that is not a JSON object fails with `<path> is not a JSON object.`
 
