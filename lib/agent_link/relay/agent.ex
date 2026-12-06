@@ -238,70 +238,8 @@ defmodule AgentLink.Relay.Agent do
   end
 
   defp write(%{agent_module: agent_module, agent: agent, mcp_servers: mcp_servers}, message) do
-    message = prepare_session(message, mcp_servers)
+    message = AgentLink.Relay.Session.prepare(message, AgentLink.Paths.workdir(), mcp_servers)
     agent_module.write(agent, AgentLink.Frame.encode_line(message))
-  end
-
-  defp prepare_session(%{"method" => method} = message, mcp_servers)
-       when method in ["session/new", "session/load"] do
-    params = Map.get(message, "params", %{})
-
-    if is_map(params) do
-      updated =
-        params
-        |> default_cwd()
-        |> merge_mcp_servers(mcp_servers)
-
-      if updated == params and Map.has_key?(message, "params") do
-        message
-      else
-        Map.put(message, "params", updated)
-      end
-    else
-      message
-    end
-  end
-
-  defp prepare_session(message, _mcp_servers), do: message
-
-  defp default_cwd(params) do
-    if Map.get(params, "cwd") in [nil, ""] do
-      Map.put(params, "cwd", AgentLink.Paths.workdir())
-    else
-      params
-    end
-  end
-
-  defp merge_mcp_servers(params, []), do: params
-
-  defp merge_mcp_servers(params, mcp_servers) do
-    case Map.get(params, "mcpServers") do
-      nil ->
-        Map.put(params, "mcpServers", mcp_servers)
-
-      existing when is_list(existing) ->
-        relay_names = server_names(mcp_servers)
-
-        kept =
-          Enum.reject(existing, fn
-            %{"name" => name} when is_binary(name) -> MapSet.member?(relay_names, name)
-            _ -> false
-          end)
-
-        Map.put(params, "mcpServers", kept ++ mcp_servers)
-
-      _other ->
-        params
-    end
-  end
-
-  defp server_names(servers) do
-    servers
-    |> Enum.flat_map(fn
-      %{"name" => name} when is_binary(name) -> [name]
-      _ -> []
-    end)
-    |> MapSet.new()
   end
 
   defp dropped_prefix(line) do
