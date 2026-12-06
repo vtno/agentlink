@@ -36,7 +36,7 @@ defmodule AgentLink.MixProject do
       {:bandit, "~> 1.14.1"},
       {:websock_adapter, "~> 0.5"},
       {:jason, "~> 1.4"},
-      {:plug, "~> 1.16"},
+      {:plug, "~> 1.20.4"},
       {:mint, "~> 1.6"},
       {:mint_web_socket, "~> 1.0"},
       {:floki, "~> 0.37", only: :test},
