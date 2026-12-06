@@ -18,7 +18,11 @@ defmodule AgentLink.Relay.Agent do
 
   For `session/new` and `session/load`, a missing, null, or empty `cwd`
   in params is filled with `AgentLink.Paths.workdir()` before the message is
-  written to the agent. An explicit `cwd` passes through unchanged.
+  written to the agent. An explicit `cwd` passes through unchanged. When the
+  link file configures `mcp_servers`, those entries are merged into
+  `params.mcpServers` for `session/new` and `session/load`: non-colliding
+  client entries stay, and configured entries replace any client entry with
+  the same binary `name`.
 
   `init/1` calls `AgentLink.Agent.Reaper.reap/0` before `open/5`, and `child_spec/1` sizes the shutdown from `:agent_stop_timeout`.
 
@@ -28,7 +32,7 @@ defmodule AgentLink.Relay.Agent do
   use GenServer
   require Logger
 
-  defstruct [:agent, :agent_module, :uplink, buffer: ""]
+  defstruct [:agent, :agent_module, :uplink, mcp_servers: [], buffer: ""]
 
   # A dropped stdout line can be huge, or not valid UTF-8. Log a prefix.
   @dropped_bytes 80
@@ -93,7 +97,7 @@ defmodule AgentLink.Relay.Agent do
     end
   end
 
-  @doc "Write one ACP message to the agent's stdin. For `session/new` and `session/load`, a missing, null, or empty `cwd` is filled with `AgentLink.Paths.workdir()` first. :down if this process is gone."
+  @doc "Write one ACP message to the agent's stdin. For `session/new` and `session/load`, a missing, null, or empty `cwd` is filled with `AgentLink.Paths.workdir()` and any configured `mcp_servers` are merged into `params.mcpServers` first. :down if this process is gone."
   @spec send_message(map()) :: :ok | :down
   def send_message(message) when is_map(message) do
     case Process.whereis(__MODULE__) do
@@ -183,7 +187,14 @@ defmodule AgentLink.Relay.Agent do
   defp open_agent(agent_module, launch, cwd, link, uplink) do
     case open_launch(agent_module, launch, cwd) do
       {:ok, agent} ->
-        dial(agent_module, agent, link, uplink, cwd)
+        state = %__MODULE__{
+          agent: agent,
+          agent_module: agent_module,
+          uplink: uplink,
+          mcp_servers: launch.mcp_servers
+        }
+
+        dial(state, link, cwd)
 
       {:error, message} when is_binary(message) ->
         {:stop, {:shutdown, message}}
@@ -207,40 +218,29 @@ defmodule AgentLink.Relay.Agent do
     agent_module.open(self(), launch, cwd)
   end
 
-  defp dial(agent_module, agent, link, uplink, cwd) do
-    case AgentLink.Uplink.start_link([{:link, link} | uplink]) do
+  defp dial(%__MODULE__{} = state, link, cwd) do
+    case AgentLink.Uplink.start_link([{:link, link} | state.uplink]) do
       {:ok, _} ->
-        Logger.info("opened #{inspect(agent_module)} cwd=#{cwd} agent=#{inspect(agent)}")
+        Logger.info(
+          "opened #{inspect(state.agent_module)} cwd=#{cwd} agent=#{inspect(state.agent)}"
+        )
 
-        {:ok, %__MODULE__{agent: agent, agent_module: agent_module, uplink: uplink}}
+        {:ok, state}
 
       {:error, reason} ->
-        agent_module.close(agent)
+        state.agent_module.close(state.agent)
         {:stop, reason}
 
       :ignore ->
-        agent_module.close(agent)
+        state.agent_module.close(state.agent)
         {:stop, :ignore}
     end
   end
 
-  defp write(%{agent_module: agent_module, agent: agent}, message) do
-    message = default_cwd(message)
+  defp write(%{agent_module: agent_module, agent: agent, mcp_servers: mcp_servers}, message) do
+    message = AgentLink.Relay.Session.prepare(message, AgentLink.Paths.workdir(), mcp_servers)
     agent_module.write(agent, AgentLink.Frame.encode_line(message))
   end
-
-  defp default_cwd(%{"method" => method} = message)
-       when method in ["session/new", "session/load"] do
-    params = Map.get(message, "params", %{})
-
-    if is_map(params) and Map.get(params, "cwd") in [nil, ""] do
-      Map.put(message, "params", Map.put(params, "cwd", AgentLink.Paths.workdir()))
-    else
-      message
-    end
-  end
-
-  defp default_cwd(message), do: message
 
   defp dropped_prefix(line) do
     binary_part(line, 0, min(@dropped_bytes, byte_size(line)))

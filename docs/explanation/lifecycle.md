@@ -22,9 +22,9 @@ The 5 restarts matter after the relay is already up. If the agent exits, the sup
 
 ## What a restart picks up
 
-The running agent is the process opened at the last successful start. A later edit that changes only `command` or `args` leaves that process and the current uplink in place. The next start, including a supervisor restart, reads the new command.
+The running agent is the process opened at the last successful start. A later edit that changes only `command`, `args`, or `mcp_servers` leaves that process and the current uplink in place. The next start, including a supervisor restart, reads the new launch.
 
-The uplink reads the link file every 1000 milliseconds for `name`, `label`, `program`, and `plane_url`. Those fields are the link. `command` and `args` are not fields of the link, so a watch does not reopen the agent. [Reconnect and keepalive](reconnect.md) describes when a watch dials again.
+The uplink reads the link file every 1000 milliseconds for `name`, `label`, `program`, and `plane_url`. Those fields are the link. `command`, `args`, and `mcp_servers` are not fields of the link, so a watch does not reopen the agent. [Reconnect and keepalive](reconnect.md) describes when a watch dials again.
 
 The relay creates the workspace at `$HOME/.agentlink/workspace` if it is missing, and opens the agent with that directory as its working directory.
 

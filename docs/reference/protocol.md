@@ -67,7 +67,7 @@ The replay keeps the newest whole turns that fit 50 turns and 1,000,000 bytes. T
 
 A client opens a session with `session/new`, `session/load`, or `session/resume`.
 
-For `session/new` and `session/load`, the relay replaces a missing, null, or empty-string `cwd` with the relay workspace before the write to the agent. The default workspace is `$HOME/.agentlink/workspace`. [The `:workdir` application setting](configuration.md#application-environment) overrides it. Any other `cwd` is unchanged. That path is on the agent's machine. The directory uses the plane machine's workspace when the request has no non-empty `cwd`.
+For `session/new` and `session/load`, the relay replaces a missing, null, or empty-string `cwd` with the relay workspace before the write to the agent. The default workspace is `$HOME/.agentlink/workspace`. [The `:workdir` application setting](configuration.md#application-environment) overrides it. Any other `cwd` is unchanged. That path is on the agent's machine. The directory uses the plane machine's workspace when the request has no non-empty `cwd`. When the link file configures `mcp_servers`, the relay also merges those entries into `params.mcpServers` for `session/new` and `session/load`, keeping non-colliding client entries and replacing any client entry whose binary `name` matches a configured entry.
 
 ## Prompt and agent requests
 

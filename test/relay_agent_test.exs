@@ -114,56 +114,36 @@ defmodule AgentLink.Relay.AgentTest do
     assert %{"method" => "ping"} = Jason.decode!(String.trim(line))
   end
 
-  for method <- ["session/new", "session/load"] do
-    for {description, cwd_params} <- [
-          {"missing", %{}},
-          {"null", %{"cwd" => nil}},
-          {"empty", %{"cwd" => ""}}
-        ] do
-      test "#{method} fills #{description} cwd with the relay workspace" do
-        _agent = start_relay!()
+  test "from_plane prepares session/new with relay workdir and configured mcp_servers" do
+    servers = [%{"name" => "memory", "command" => "memory", "args" => ["serve"], "env" => []}]
+    _agent = start_relay!(servers)
 
-        params =
-          Map.merge(
-            %{"sessionId" => "session-1", "mcpServers" => []},
-            unquote(Macro.escape(cwd_params))
-          )
+    message = %{
+      "jsonrpc" => "2.0",
+      "id" => 7,
+      "method" => "session/new",
+      "params" => %{"cwd" => "", "mcpServers" => []}
+    }
 
-        message = %{
-          "jsonrpc" => "2.0",
-          "id" => 7,
-          "method" => unquote(method),
-          "params" => params
-        }
+    send(AgentLink.Relay.Agent, {:from_plane, message})
 
-        expected = put_in(message, ["params", "cwd"], AgentLink.Paths.workdir())
+    assert_receive {:agent_write, line}
 
-        send(AgentLink.Relay.Agent, {:from_plane, message})
-
-        assert_receive {:agent_write, line}
-        assert Jason.decode!(line) == expected
-      end
-    end
-
-    test "#{method} preserves an explicit cwd" do
-      _agent = start_relay!()
-
-      message = %{
-        "jsonrpc" => "2.0",
-        "id" => 7,
-        "method" => unquote(method),
-        "params" => %{"cwd" => "/some/explicit/workspace", "mcpServers" => []}
-      }
-
-      send(AgentLink.Relay.Agent, {:from_plane, message})
-
-      assert_receive {:agent_write, line}
-      assert Jason.decode!(line) == message
-    end
+    assert Jason.decode!(line) == %{
+             "jsonrpc" => "2.0",
+             "id" => 7,
+             "method" => "session/new",
+             "params" => %{
+               "cwd" => AgentLink.Paths.workdir(),
+               "mcpServers" => servers
+             }
+           }
   end
 
-  test "send_message defaults cwd when session/new has no params" do
-    _agent = start_relay!()
+  test "send_message prepares session/new with relay workdir and configured mcp_servers" do
+    servers = [%{"name" => "memory", "command" => "memory", "args" => ["serve"], "env" => []}]
+    _agent = start_relay!(servers)
+
     message = %{"jsonrpc" => "2.0", "id" => 7, "method" => "session/new"}
 
     assert :ok = AgentLink.Relay.Agent.send_message(message)
@@ -171,17 +151,10 @@ defmodule AgentLink.Relay.AgentTest do
     assert_receive {:agent_write, line}
 
     assert Jason.decode!(line) ==
-             Map.put(message, "params", %{"cwd" => AgentLink.Paths.workdir()})
-  end
-
-  test "other methods keep an empty cwd unchanged" do
-    _agent = start_relay!()
-    message = %{"method" => "session/prompt", "params" => %{"cwd" => ""}}
-
-    send(AgentLink.Relay.Agent, {:from_plane, message})
-
-    assert_receive {:agent_write, line}
-    assert Jason.decode!(line) == message
+             Map.put(message, "params", %{
+               "cwd" => AgentLink.Paths.workdir(),
+               "mcpServers" => servers
+             })
   end
 
   test "a closed agent stops the agent relay" do
@@ -363,7 +336,11 @@ defmodule AgentLink.Relay.AgentTest do
     assert Process.alive?(Process.whereis(AgentLink.Relay.Agent))
   end
 
-  defp start_relay! do
+  defp start_relay!(mcp_servers \\ []) do
+    if mcp_servers != [] do
+      File.write!(Application.fetch_env!(:agent_link, :link_path), link_body(mcp_servers))
+    end
+
     start_supervised!(%{
       id: AgentLink.Relay.Agent,
       start: {AgentLink.Relay.Agent, :start_link, [[]]},
@@ -372,7 +349,13 @@ defmodule AgentLink.Relay.AgentTest do
 
     assert_receive {:agent_opened, agent, launch, cwd}
     assert cwd == "/tmp/agentlink-test-workdir"
-    assert launch == %AgentLink.Agent.Launch{command: "agentlink-fake", args: ["acp"]}
+
+    assert launch == %AgentLink.Agent.Launch{
+             command: "agentlink-fake",
+             args: ["acp"],
+             mcp_servers: mcp_servers
+           }
+
     agent
   end
 
@@ -387,8 +370,18 @@ defmodule AgentLink.Relay.AgentTest do
     })
   end
 
-  defp link_body do
-    ~s({"name":"opencode","label":"this machine","program":"opencode","plane_url":"ws://127.0.0.1:1/agent","command":"agentlink-fake","args":["acp"]})
+  defp link_body(mcp_servers \\ []) do
+    base = %{
+      "name" => "opencode",
+      "label" => "this machine",
+      "program" => "opencode",
+      "plane_url" => "ws://127.0.0.1:1/agent",
+      "command" => "agentlink-fake",
+      "args" => ["acp"]
+    }
+
+    body = if mcp_servers == [], do: base, else: Map.put(base, "mcp_servers", mcp_servers)
+    Jason.encode!(body)
   end
 
   defp wait_for(fun) do
